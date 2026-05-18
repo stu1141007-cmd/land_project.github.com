@@ -1,0 +1,94 @@
+from flask import Flask, render_template, request
+import pandas as pd
+import os
+import re
+
+app = Flask(_name_)
+DATA_FOLDER = "C:/A"
+
+def get_available_years():
+    files = os.listdir(DATA_FOLDER)
+    years = []
+    for f in files:
+        match = re.search(r'kaohsiung_(\d+)_all\.csv', f)
+        if match:
+            years.append(int(match.group(1)))
+    return sorted(years, reverse=True)
+
+def load_year(year):
+    path = os.path.join(DATA_FOLDER, f'kaohsiung_{year}_all.csv')
+    if not os.path.exists(path):
+        return None
+    for enc in ['utf-8-sig', 'utf-8', 'cp950', 'big5']:
+        try:
+            df = pd.read_csv(path, encoding=enc)
+            df.columns = df.columns.str.strip()
+            df = df.apply(lambda x: x.str.strip() if x.dtype == 'object' else x)
+            return df
+        except:
+            continue
+    return None
+
+def get_district_col(df):
+    for col in ['行政區', '行政區名稱']:
+        if col in df.columns:
+            return col
+    return None
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    message = ""
+    table = None
+    available_years = get_available_years()
+    selected_year = request.form.get("year", str(available_years[0]) if available_years else "")
+    selected_district = request.form.get("district", "")
+    selected_section = request.form.get("section", "").strip()
+    action = request.form.get("action", "")
+
+    try:
+        df = load_year(selected_year)
+        if df is None:
+            message = f"找不到民國{selected_year}年的資料"
+            districts = []
+        else:
+            district_col = get_district_col(df)
+            if district_col is None:
+                message = f"找不到行政區欄位，現有欄位：{df.columns.tolist()}"
+                districts = []
+            else:
+                districts = sorted(df[district_col].dropna().unique())
+
+                if request.method == "POST" and action == "search":
+                    print(f"DEBUG: district={repr(selected_district)}, section={repr(selected_section)}")
+                    result = df.copy()
+
+                    if selected_district:
+                        result = result[result[district_col] == selected_district]
+
+                    if selected_section:
+                        result = result[result['地段'].str.contains(selected_section, na=False)]
+
+                    if result.empty:
+                        message = "查無資料"
+                    else:
+                        total = len(result)
+                        if selected_district:
+                            show = result
+                        else:
+                            show = result.groupby('地段').apply(lambda x: x).reset_index(drop=True)
+                        table = show.to_html(classes="table table-striped table-hover table-sm", index=False, border=0)
+                        message = f"共找到 {total} 筆資料，顯示 {len(show)} 筆"
+    except Exception as e:
+        message = f"發生錯誤：{e}"
+        districts = []
+
+    return render_template("index.html",
+                           available_years=available_years,
+                           selected_year=str(selected_year),
+                           districts=districts,
+                           selected_district=selected_district,
+                           table=table,
+                           message=message)
+
+if _name_ == "_main_":
+    app.run(debug=False, host='0.0.0.0', port=5000)
